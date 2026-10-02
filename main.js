@@ -1,1139 +1,530 @@
 import './style.css';
 import { auth, db, isConfigured } from './firebase.js';
-import { 
-  onAuthStateChanged, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut 
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut
 } from 'firebase/auth';
-import { 
-  collection, 
-  doc, 
-  setDoc, 
-  getDoc,
-  getDocs, 
-  deleteDoc, 
-  query, 
-  where,
-  writeBatch
-} from 'firebase/firestore';
+import { collection, doc, getDocs, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 
 /* ==========================================================================
-   DayFlow - Firebase Serverless Application Logic
+   StudyLog - 연수 기록 & 커리어 관리
+   Firestore: users/{uid}/{trainings|careers|goals}/{id}
    ========================================================================== */
 
-let CATEGORIES = {
-  work: { label: '업무', icon: 'briefcase', color: '#6366f1' },
-  exercise: { label: '운동', icon: 'dumbbell', color: '#10b981' },
-  study: { label: '공부', icon: 'book-open', color: '#f59e0b' },
-  rest: { label: '휴식', icon: 'coffee', color: '#ec4899' },
-  chore: { label: '집안일', icon: 'home', color: '#06b6d4' },
-  other: { label: '기타', icon: 'target', color: '#a855f7' }
-};
+const TRAINING_CATEGORIES = ['직무연수', '자율연수', '원격연수', '세미나·학회', '자격과정', '기타'];
+const TRAINING_STATUS = { planned: '예정', ongoing: '수강중', done: '이수' };
+const CAREER_KINDS = { work: '근무', education: '학력', certificate: '자격·면허', award: '수상', project: '프로젝트', other: '기타' };
+const COLLECTIONS = ['trainings', 'careers', 'goals'];
 
-// --- State Management ---
 const state = {
-  user: null, // Firebase Auth user object + custom metadata
-  currentDate: getTodayDateString(), // YYYY-MM-DD
-  activeCategory: 'all',
-  searchQuery: '',
-  theme: localStorage.getItem('dayflow_theme') || 'dark',
-  tasks: [], // Current day's tasks
-  customCategories: [],
-  authMode: 'login' // 'login' | 'register'
+  user: null,
+  view: 'dashboard',
+  authMode: 'login',
+  data: { trainings: [], careers: [], goals: [] },
+  filter: { q: '', year: '', status: '', category: '' }
 };
 
-// --- Initialization ---
-document.addEventListener('DOMContentLoaded', () => {
-  initTheme();
-  setupEventListeners();
+const $ = (sel) => document.querySelector(sel);
 
-  if (!isConfigured) {
-    document.getElementById('auth-page').classList.add('hidden');
-    document.getElementById('app').classList.remove('hidden');
-    showFirebaseConfigWarning();
-    updateAuthUI();
-    return;
-  }
+/* ---------- utils ---------- */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const today = () => new Date().toISOString().slice(0, 10);
+const yearOf = (d) => (d ? d.slice(0, 4) : '');
+const fmtHours = (n) => `${Math.round(n * 10) / 10}시간`;
+const fmtPeriod = (s, e) => (s && e && s !== e ? `${s} ~ ${e}` : s || e || '날짜 미정');
 
-  // Monitor Authentication State
-  onAuthStateChanged(auth, async (firebaseUser) => {
-    try {
-      if (firebaseUser) {
-        try {
-          // Fetch or create user metadata in Firestore
-          const userDocRef = doc(db, 'registered_users', firebaseUser.uid);
-          const docSnap = await getDoc(userDocRef);
-          let userMeta;
-
-          if (!docSnap.exists()) {
-            userMeta = {
-              uid: firebaseUser.uid,
-              email: firebaseUser.email,
-              joinedAt: Date.now(),
-              role: firebaseUser.email === 'admin@dayflow.com' ? 'admin' : 'user',
-              status: 'active'
-            };
-            await setDoc(userDocRef, userMeta);
-          } else {
-            userMeta = docSnap.data();
-          }
-
-          // Check if blocked by admin
-          if (userMeta.status === 'blocked') {
-            showToast('이 계정은 관리자에 의해 사용이 차단되었습니다.', 'danger');
-            await signOut(auth);
-            return;
-          }
-
-          // Set authenticated user state
-          state.user = { ...firebaseUser, ...userMeta };
-          await loadUserData();
-        } catch (err) {
-          console.warn('Firestore 유저 메타 로딩 실패 (기본 권한으로 자동 진입):', err);
-          state.user = {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
-            joinedAt: Date.now(),
-            role: firebaseUser.email === 'admin@dayflow.com' ? 'admin' : 'user',
-            status: 'active'
-          };
-          await loadUserData();
-        }
-      } else {
-        state.user = null;
-        state.tasks = [];
-        state.customCategories = [];
-        CATEGORIES = {
-          work: { label: '업무', icon: 'briefcase', color: '#6366f1' },
-          exercise: { label: '운동', icon: 'dumbbell', color: '#10b981' },
-          study: { label: '공부', icon: 'book-open', color: '#f59e0b' },
-          rest: { label: '휴식', icon: 'coffee', color: '#ec4899' },
-          chore: { label: '집안일', icon: 'home', color: '#06b6d4' },
-          other: { label: '기타', icon: 'target', color: '#a855f7' }
-        };
-        updateAuthUI();
-      }
-    } finally {
-      const loader = document.getElementById('loading-screen');
-      if (loader) loader.classList.add('hidden');
-    }
-  });
-});
-
-// Helper to show Firebase Setup configuration guide
-function showFirebaseConfigWarning() {
-  const container = document.getElementById('task-list-container');
-  container.innerHTML = `
-    <div class="empty-state" style="border: 1px dashed var(--color-warning); background: rgba(245, 158, 11, 0.05); padding: 2.5rem 1.5rem; border-radius: var(--radius-lg);">
-      <div class="empty-icon" style="color: var(--color-warning);"><i data-lucide="alert-triangle"></i></div>
-      <h4 style="color: var(--color-warning);">Firebase 설정이 필요합니다</h4>
-      <p style="max-width: 500px; margin-bottom: 1.5rem;">
-        프로젝트 루트 디렉토리의 <code>.env</code> 파일에 본인의 Firebase API 키와 프로젝트 설정을 기입해 주셔야 로그인 및 데이터 저장이 작동합니다.
-      </p>
-      <div style="font-size: 0.8rem; text-align: left; background: rgba(0,0,0,0.2); padding: 1rem; border-radius: 8px; font-family: monospace; color: var(--text-secondary);">
-        1. Firebase 콘솔 접속<br>
-        2. 프로젝트 생성 및 웹 앱 추가<br>
-        3. 발급된 설정을 .env 파일에 입력<br>
-        4. 터미널에서 npm run dev 실행
-      </div>
-    </div>
-  `;
-  if (window.lucide) window.lucide.createIcons();
+function toast(msg, type = 'info') {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (el.className = 'toast'), 2600);
 }
 
-async function loadUserData() {
-  await fetchCategories();
-  await fetchTasks();
-  updateAuthUI();
-  renderApp();
-}
+/* ---------- firestore ---------- */
+const colRef = (name) => collection(db, 'users', state.user.uid, name);
 
-function updateAuthUI() {
-  const authPage = document.getElementById('auth-page');
-  const appLayout = document.getElementById('app');
-  const welcomeText = document.getElementById('welcome-text');
-  const adminPanelBtn = document.getElementById('admin-panel-btn');
-  
-  if (!isConfigured) {
-    authPage.classList.add('hidden');
-    appLayout.classList.remove('hidden');
-    return;
-  }
-
-  if (state.user) {
-    authPage.classList.add('hidden');
-    appLayout.classList.remove('hidden');
-    
-    const emailPrefix = state.user.email.split('@')[0];
-    welcomeText.textContent = `${emailPrefix}님`;
-
-    // Show admin button if role is admin
-    if (state.user.role === 'admin') {
-      adminPanelBtn.classList.remove('hidden');
-    } else {
-      adminPanelBtn.classList.add('hidden');
-    }
-
-    // Check welcome banner flag
-    const welcomeBanner = document.getElementById('signup-welcome-banner');
-    if (welcomeBanner) {
-      if (sessionStorage.getItem('just_signed_up') === 'true') {
-        welcomeBanner.classList.remove('hidden');
-        sessionStorage.removeItem('just_signed_up');
-      } else {
-        welcomeBanner.classList.add('hidden');
-      }
-    }
-  } else {
-    authPage.classList.remove('hidden');
-    appLayout.classList.add('hidden');
-    adminPanelBtn.classList.add('hidden');
-    
-    const welcomeBanner = document.getElementById('signup-welcome-banner');
-    if (welcomeBanner) welcomeBanner.classList.add('hidden');
-  }
-}
-
-// --- Data Fetching (Firestore) ---
-async function fetchTasks() {
-  if (!state.user || !db) return;
-  try {
-    const q = query(
-      collection(db, 'users', state.user.uid, 'tasks'),
-      where('date', '==', state.currentDate)
-    );
-    const querySnapshot = await getDocs(q);
-    state.tasks = [];
-    querySnapshot.forEach((doc) => {
-      state.tasks.push(doc.data());
-    });
-  } catch (err) {
-    showToast('일과 로드 오류: ' + err.message, 'danger');
-  }
-}
-
-async function fetchCategories() {
-  if (!state.user || !db) return;
-  try {
-    const querySnapshot = await getDocs(collection(db, 'users', state.user.uid, 'categories'));
-    state.customCategories = [];
-    querySnapshot.forEach((doc) => {
-      const cat = doc.data();
-      state.customCategories.push(cat);
-      CATEGORIES[cat.name] = { label: cat.label, icon: cat.icon, color: cat.color };
-    });
-    renderCategoryPills();
-    updateCategorySelectGrid();
-  } catch (err) {
-    console.error('카테고리 로드 오류:', err);
-  }
-}
-
-// --- Theme Controller ---
-function initTheme() {
-  if (state.theme === 'light') {
-    document.body.classList.remove('dark-theme');
-    document.body.classList.add('light-theme');
-    updateThemeIcon(false);
-  } else {
-    document.body.classList.remove('light-theme');
-    document.body.classList.add('dark-theme');
-    updateThemeIcon(true);
-  }
-}
-
-function toggleTheme() {
-  state.theme = state.theme === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('dayflow_theme', state.theme);
-  initTheme();
-}
-
-function updateThemeIcon(isDark) {
-  const themeIcon = document.getElementById('theme-icon');
-  if (themeIcon) {
-    themeIcon.setAttribute('data-lucide', isDark ? 'sun' : 'moon');
-    if (window.lucide) window.lucide.createIcons();
-  }
-}
-
-// --- Date Utilities ---
-function getTodayDateString() {
-  const d = new Date();
-  return formatDateToYYYYMMDD(d);
-}
-
-function formatDateToYYYYMMDD(dateObj) {
-  const yyyy = dateObj.getFullYear();
-  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const dd = String(dateObj.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function formatKoreanDate(dateStr) {
-  const [yyyy, mm, dd] = dateStr.split('-');
-  const dateObj = new Date(parseInt(yyyy), parseInt(mm) - 1, parseInt(dd));
-  const days = ['일', '월', '화', '수', '목', '금', '토'];
-  return `${yyyy}년 ${parseInt(mm)}월 ${parseInt(dd)}일 (${days[dateObj.getDay()]})`;
-}
-
-async function shiftDateByDays(days) {
-  const [yyyy, mm, dd] = state.currentDate.split('-');
-  const dateObj = new Date(parseInt(yyyy), parseInt(mm) - 1, parseInt(dd));
-  dateObj.setDate(dateObj.getDate() + days);
-  state.currentDate = formatDateToYYYYMMDD(dateObj);
-  
-  if (state.user) {
-    await fetchTasks();
-    renderApp();
-  } else {
-    renderDateHeader();
-  }
-}
-
-// --- Time Duration Helpers ---
-function calculateDurationMinutes(start, end) {
-  if (!start || !end) return 0;
-  const [sH, sM] = start.split(':').map(Number);
-  const [eH, eM] = end.split(':').map(Number);
-  let startMinutes = sH * 60 + sM;
-  let endMinutes = eH * 60 + eM;
-  if (endMinutes < startMinutes) endMinutes += 24 * 60;
-  return Math.max(0, endMinutes - startMinutes);
-}
-
-function formatMinutesToText(minutes) {
-  if (minutes <= 0) return '0분';
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h === 0) return `${m}분`;
-  if (m === 0) return `${h}시간`;
-  return `${h}시간 ${m}분`;
-}
-
-// --- Core Application Render ---
-function renderApp() {
-  if (!state.user) return;
-  renderDateHeader();
-  renderDashboard();
-  renderCategoryPills();
-  renderTaskList();
-  
-  if (window.lucide) window.lucide.createIcons();
-}
-
-// 1. Render Date Header
-function renderDateHeader() {
-  document.getElementById('date-picker-input').value = state.currentDate;
-  document.getElementById('current-date-text').textContent = formatKoreanDate(state.currentDate);
-  document.getElementById('today-badge').classList.toggle('hidden', state.currentDate !== getTodayDateString());
-}
-
-// 2. Render Dashboard Stats
-function renderDashboard() {
-  const totalCount = state.tasks.length;
-  const doneCount = state.tasks.filter(t => t.completed).length;
-  const pendingCount = totalCount - doneCount;
-  const percent = totalCount === 0 ? 0 : Math.round((doneCount / totalCount) * 100);
-
-  document.getElementById('stat-total-count').textContent = totalCount;
-  document.getElementById('stat-done-count').textContent = doneCount;
-  document.getElementById('stat-pending-count').textContent = pendingCount;
-
-  let totalMinutes = 0;
-  state.tasks.forEach(t => totalMinutes += calculateDurationMinutes(t.startTime, t.endTime));
-  document.getElementById('stat-total-time').textContent = formatMinutesToText(totalMinutes);
-
-  document.getElementById('progress-percent').textContent = `${percent}%`;
-  document.getElementById('main-progress-bar-fill').style.width = `${percent}%`;
-  document.getElementById('progress-ring-circle').style.strokeDashoffset = 289 - (percent / 100) * 289;
-
-  const greetingTitle = document.getElementById('greeting-title');
-  const progressDesc = document.getElementById('progress-status-desc');
-
-  if (totalCount === 0) {
-    greetingTitle.textContent = '오늘의 일과를 계획해보세요! 🚀';
-    progressDesc.textContent = '아직 등록된 일과가 없습니다.';
-  } else if (percent === 100) {
-    greetingTitle.textContent = '🎉 모든 일과를 완벽하게 끝마쳤어요!';
-    progressDesc.textContent = `${totalCount}개 일과 완벽 달성! 보람찬 하루입니다.`;
-  } else {
-    greetingTitle.textContent = '오늘의 목표를 향해 달리는 중! 🔥';
-    progressDesc.textContent = `${totalCount}개 일과 중 ${doneCount}개 완료됨 (${percent}%)`;
-  }
-
-  renderCategoryDistribution(totalMinutes);
-}
-
-function renderCategoryDistribution(totalMinutes) {
-  const distBar = document.getElementById('category-dist-bar');
-  document.getElementById('dist-total-hours').textContent = formatMinutesToText(totalMinutes);
-  distBar.innerHTML = '';
-
-  if (totalMinutes === 0 || state.tasks.length === 0) {
-    distBar.innerHTML = `<div class="dist-segment" style="width: 100%; background: rgba(255,255,255,0.08);" data-tooltip="일과 없음"></div>`;
-    return;
-  }
-
-  const catMinutesMap = {};
-  state.tasks.forEach(t => {
-    catMinutesMap[t.category] = (catMinutesMap[t.category] || 0) + calculateDurationMinutes(t.startTime, t.endTime);
-  });
-
-  Object.entries(catMinutesMap).forEach(([catKey, mins]) => {
-    if (mins <= 0) return;
-    const catObj = CATEGORIES[catKey] || CATEGORIES.other;
-    const pct = ((mins / totalMinutes) * 100).toFixed(1);
-    const segment = document.createElement('div');
-    segment.className = 'dist-segment';
-    segment.style.width = `${pct}%`;
-    segment.style.backgroundColor = catObj.color;
-    segment.setAttribute('data-tooltip', `${catObj.label}: ${formatMinutesToText(mins)} (${pct}%)`);
-    distBar.appendChild(segment);
+async function loadAll() {
+  const results = await Promise.all(COLLECTIONS.map((c) => getDocs(colRef(c))));
+  COLLECTIONS.forEach((c, i) => {
+    state.data[c] = results[i].docs.map((d) => ({ id: d.id, ...d.data() }));
   });
 }
 
-// 3. Render Category Filter Pills
-function renderCategoryPills() {
-  const catCounts = { all: state.tasks.length };
-  Object.keys(CATEGORIES).forEach(k => catCounts[k] = 0);
-  
-  state.tasks.forEach(t => {
-    if (catCounts[t.category] !== undefined) catCounts[t.category]++;
-    else catCounts.other++;
-  });
-
-  const wrapper = document.getElementById('category-pills');
-  wrapper.innerHTML = `
-    <button class="cat-pill ${state.activeCategory === 'all' ? 'active' : ''}" data-category="all">
-      <i data-lucide="layout-grid"></i> 전체 <span class="badge">${catCounts.all}</span>
-    </button>
-  `;
-
-  Object.entries(CATEGORIES).forEach(([key, obj]) => {
-    wrapper.innerHTML += `
-      <button class="cat-pill ${state.activeCategory === key ? 'active' : ''}" data-category="${key}">
-        <i data-lucide="${obj.icon}"></i> ${obj.label} <span class="badge">${catCounts[key] || 0}</span>
-      </button>
-    `;
-  });
-
-  wrapper.innerHTML += `
-    <button id="add-category-btn" class="cat-pill add-cat-btn">
-      <i data-lucide="plus"></i> 카테고리 추가
-    </button>
-  `;
-
-  wrapper.querySelectorAll('.cat-pill').forEach(pill => {
-    if (pill.id === 'add-category-btn') {
-      pill.addEventListener('click', () => {
-        document.getElementById('category-form').reset();
-        document.getElementById('category-modal').classList.remove('hidden');
-      });
-      return;
-    }
-    pill.addEventListener('click', () => {
-      state.activeCategory = pill.dataset.category;
-      renderCategoryPills();
-      renderTaskList();
-      if (window.lucide) window.lucide.createIcons();
-    });
-  });
-  
-  if (window.lucide) window.lucide.createIcons();
+async function saveItem(name, item) {
+  const { id, ...rest } = item;
+  await setDoc(doc(colRef(name), id), rest);
+  const list = state.data[name];
+  const i = list.findIndex((x) => x.id === id);
+  if (i >= 0) list[i] = item;
+  else list.push(item);
 }
 
-function updateCategorySelectGrid() {
-  const grid = document.getElementById('category-select-grid');
-  grid.innerHTML = '';
-  
-  Object.entries(CATEGORIES).forEach(([key, obj]) => {
-    grid.innerHTML += `
-      <label class="cat-option" data-cat="${key}">
-        <input type="radio" name="category" value="${key}" ${key === 'work' ? 'checked' : ''} />
-        <div class="cat-chip" style="border-color: ${obj.color}; color: ${obj.color}; background: ${obj.color}15;">
-          <i data-lucide="${obj.icon}"></i> ${obj.label}
-        </div>
-      </label>
-    `;
-  });
-
-  grid.querySelectorAll('.cat-option input').forEach(radio => {
-    radio.addEventListener('change', updateCategoryChipSelection);
-  });
-  updateCategoryChipSelection();
+async function removeItem(name, id) {
+  await deleteDoc(doc(colRef(name), id));
+  state.data[name] = state.data[name].filter((x) => x.id !== id);
 }
 
-// 4. Render Task List
-function renderTaskList() {
-  const container = document.getElementById('task-list-container');
-  const countBadge = document.getElementById('filtered-count-badge');
-
-  let filtered = state.tasks.filter(task => {
-    const matchCategory = state.activeCategory === 'all' || task.category === state.activeCategory;
-    const matchQuery = state.searchQuery === '' || 
-      task.title.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
-      (task.memo && task.memo.toLowerCase().includes(state.searchQuery.toLowerCase()));
-    return matchCategory && matchQuery;
-  });
-
-  filtered.sort((a, b) => (a.startTime || '00:00').localeCompare(b.startTime || '00:00'));
-  countBadge.textContent = `${filtered.length}개`;
-  container.innerHTML = '';
-
-  if (filtered.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon"><i data-lucide="inbox"></i></div>
-        <h4>등록된 일과가 없습니다</h4>
-        <p>${state.searchQuery ? `'${state.searchQuery}' 검색 결과가 없습니다.` : '새로운 일과를 추가해보세요!'}</p>
-        <button class="primary-btn" id="empty-add-btn">
-          <i data-lucide="plus"></i> 새 일과 추가
-        </button>
-      </div>
-    `;
-    const emptyAddBtn = document.getElementById('empty-add-btn');
-    if (emptyAddBtn) {
-      emptyAddBtn.addEventListener('click', openAddTaskModal);
-    }
-    return;
-  }
-
-  filtered.forEach(task => container.appendChild(createTaskCardElement(task)));
+/* ---------- auth ---------- */
+function showOnly(id) {
+  ['#loading', '#setup-warning', '#auth-page', '#app'].forEach((s) => $(s).classList.toggle('hidden', s !== id));
 }
 
-function createTaskCardElement(task) {
-  const catObj = CATEGORIES[task.category] || CATEGORIES.other;
-  const durationText = formatMinutesToText(calculateDurationMinutes(task.startTime, task.endTime));
-
-  const prioText = { high: '중요 🔴', normal: '보통 🟡', low: '여유 🟢' }[task.priority] || '보통 🟡';
-  const prioClass = `priority-${task.priority}`;
-
-  const card = document.createElement('div');
-  card.className = `task-card ${task.completed ? 'completed' : ''}`;
-  card.style.borderLeft = `4px solid ${catObj.color}`;
-  
-  card.innerHTML = `
-    <div class="task-left">
-      <label class="custom-checkbox">
-        <input type="checkbox" class="task-checkbox" ${task.completed ? 'checked' : ''} />
-        <span class="checkmark"><i data-lucide="check"></i></span>
-      </label>
-      <div class="task-info">
-        <div class="task-meta-top">
-          <span class="cat-badge" style="background:${catObj.color}15; color:${catObj.color}; border:1px solid ${catObj.color}30">
-            <i data-lucide="${catObj.icon}"></i> ${catObj.label}
-          </span>
-          <span class="time-badge">
-            <i data-lucide="clock"></i> ${task.startTime} ~ ${task.endTime} (${durationText})
-          </span>
-          <span class="priority-indicator ${prioClass}">${prioText}</span>
-        </div>
-        <h4 class="task-title">${escapeHtml(task.title)}</h4>
-        ${task.memo ? `<div class="task-memo"><i data-lucide="align-left"></i> ${escapeHtml(task.memo)}</div>` : ''}
-      </div>
-    </div>
-    <div class="task-right">
-      <button class="action-btn edit-btn"><i data-lucide="pencil"></i></button>
-      <button class="action-btn delete-btn"><i data-lucide="trash-2"></i></button>
-    </div>
-  `;
-
-  card.querySelector('.task-checkbox').addEventListener('change', () => toggleTaskComplete(task.id));
-  card.querySelector('.edit-btn').addEventListener('click', () => openEditTaskModal(task));
-  card.querySelector('.delete-btn').addEventListener('click', () => deleteTask(task.id));
-
-  return card;
-}
-
-// --- Task State Mutations (Firestore Integration) ---
-async function toggleTaskComplete(taskId) {
-  if (!db || !state.user) return;
-  const target = state.tasks.find(t => t.id === taskId);
-  if (!target) return;
-  
-  const originalState = target.completed;
-  target.completed = !target.completed;
-  renderApp(); // Optimistic UI update
-
-  try {
-    const taskDocRef = doc(db, 'users', state.user.uid, 'tasks', taskId);
-    await setDoc(taskDocRef, { completed: target.completed }, { merge: true });
-    showToast(target.completed ? '🎉 일과 완료!' : '미완료 상태로 변경되었습니다.', target.completed ? 'success' : 'info');
-  } catch (err) {
-    target.completed = originalState; // Revert
-    renderApp();
-    showToast('상태 변경 실패: ' + err.message, 'danger');
-  }
-}
-
-async function deleteTask(taskId) {
-  if (!confirm('정말로 이 일과를 삭제하시겠습니까?')) return;
-  if (!db || !state.user) return;
-  
-  try {
-    const taskDocRef = doc(db, 'users', state.user.uid, 'tasks', taskId);
-    await deleteDoc(taskDocRef);
-    state.tasks = state.tasks.filter(t => t.id !== taskId);
-    renderApp();
-    showToast('일과가 삭제되었습니다.', 'danger');
-  } catch (err) {
-    showToast('삭제 실패: ' + err.message, 'danger');
-  }
-}
-
-async function clearAllTasksForDate() {
-  if (state.tasks.length === 0) return;
-  if (!confirm(`${formatKoreanDate(state.currentDate)}의 모든 일과를 삭제하시겠습니까?`)) return;
-  if (!db || !state.user) return;
-
-  try {
-    const batch = writeBatch(db);
-    state.tasks.forEach(t => {
-      const taskDocRef = doc(db, 'users', state.user.uid, 'tasks', t.id);
-      batch.delete(taskDocRef);
-    });
-    await batch.commit();
-    state.tasks = [];
-    renderApp();
-    showToast('모든 일과가 비워졌습니다.', 'danger');
-  } catch (err) {
-    showToast('비우기 실패: ' + err.message, 'danger');
-  }
-}
-
-// --- Modals ---
-function openAddTaskModal() {
-  document.getElementById('task-form').reset();
-  document.getElementById('task-id-input').value = '';
-  document.getElementById('modal-heading').textContent = '새 일과 추가하기';
-  
-  const now = new Date();
-  document.getElementById('task-start-time').value = `${String(now.getHours()).padStart(2,'0')}:00`;
-  document.getElementById('task-end-time').value = `${String((now.getHours()+1)%24).padStart(2,'0')}:00`;
-  updateCalculatedDurationHint();
-  updateCategoryChipSelection();
-  
-  document.getElementById('task-modal').classList.remove('hidden');
-}
-
-function openEditTaskModal(task) {
-  document.getElementById('task-id-input').value = task.id;
-  document.getElementById('task-title-input').value = task.title;
-  document.getElementById('task-start-time').value = task.startTime;
-  document.getElementById('task-end-time').value = task.endTime;
-  document.getElementById('task-priority-select').value = task.priority || 'normal';
-  document.getElementById('task-memo-input').value = task.memo || '';
-
-  const catRadio = document.querySelector(`input[name="category"][value="${task.category}"]`);
-  if (catRadio) catRadio.checked = true;
-  
-  updateCategoryChipSelection();
-  updateCalculatedDurationHint();
-  document.getElementById('modal-heading').textContent = '일과 수정하기';
-  document.getElementById('task-modal').classList.remove('hidden');
-}
-
-async function handleTaskFormSubmit(e) {
-  e.preventDefault();
-  if (!state.user) return;
-
-  const taskId = document.getElementById('task-id-input').value;
-  const isNew = !taskId;
-  const id = taskId || 'task_' + Date.now();
-  
-  const taskData = {
-    id,
-    date: state.currentDate,
-    title: document.getElementById('task-title-input').value.trim(),
-    category: document.querySelector('input[name="category"]:checked')?.value || 'other',
-    startTime: document.getElementById('task-start-time').value,
-    endTime: document.getElementById('task-end-time').value,
-    priority: document.getElementById('task-priority-select').value,
-    memo: document.getElementById('task-memo-input').value.trim(),
-    completed: isNew ? false : state.tasks.find(t=>t.id === taskId)?.completed || false,
-    createdAt: Date.now()
+function authErrorMessage(code) {
+  const map = {
+    'auth/email-already-in-use': '이미 가입된 이메일입니다.',
+    'auth/weak-password': '비밀번호는 6자 이상이어야 합니다.',
+    'auth/invalid-email': '이메일 형식이 올바르지 않습니다.',
+    'auth/invalid-credential': '이메일 또는 비밀번호가 올바르지 않습니다.',
+    'auth/user-not-found': '이메일 또는 비밀번호가 올바르지 않습니다.',
+    'auth/wrong-password': '이메일 또는 비밀번호가 올바르지 않습니다.'
   };
-
-  if (db) {
-    try {
-      const taskDocRef = doc(db, 'users', state.user.uid, 'tasks', id);
-      await setDoc(taskDocRef, taskData);
-      
-      if (isNew) {
-        showToast('새 일과가 추가되었습니다.', 'success');
-      } else {
-        showToast('일과가 수정되었습니다.', 'success');
-      }
-    } catch (err) {
-      console.warn('Firestore 일과 저장 실패 (로컬로 임시 저장):', err);
-      showToast('서버 저장 실패: 로컬 세션에 임시로 저장되었습니다.', 'info');
-    }
-  } else {
-    showToast('로컬 세션에 임시로 저장되었습니다.', 'info');
-  }
-
-  // Always update local memory fallback so it updates the UI immediately
-  if (isNew) {
-    state.tasks.push(taskData);
-  } else {
-    const idx = state.tasks.findIndex(t => t.id === id);
-    if (idx !== -1) {
-      state.tasks[idx] = taskData;
-    }
-  }
-  
-  document.getElementById('task-modal').classList.add('hidden');
-  renderApp();
+  return map[code] || '인증에 실패했습니다. 잠시 후 다시 시도해주세요.';
 }
 
-// Category Creation (Firestore)
-async function handleCategoryFormSubmit(e) {
-  e.preventDefault();
-  if (!state.user) return;
-
-  const name = 'cat_' + Date.now();
-  const label = document.getElementById('cat-name-input').value.trim();
-  
-  const colorInput = document.querySelector('input[name="cat_color"]:checked');
-  const iconInput = document.querySelector('input[name="cat_icon"]:checked');
-  const color = colorInput ? colorInput.value : '#ef4444';
-  const icon = iconInput ? iconInput.value : 'star';
-
-  const catData = { id: name, name, label, icon, color };
-
-  if (db) {
-    try {
-      const catDocRef = doc(db, 'users', state.user.uid, 'categories', name);
-      await setDoc(catDocRef, catData);
-      showToast('새 카테고리가 추가되었습니다.', 'success');
-    } catch (err) {
-      console.warn('Firestore 카테고리 저장 실패 (로컬로 임시 저장):', err);
-      showToast('서버 저장 실패: 로컬 세션에 임시로 추가되었습니다.', 'info');
-    }
-  } else {
-    showToast('로컬 세션에 임시로 추가되었습니다.', 'info');
-  }
-
-  // Always update local memory fallback so it works immediately
-  CATEGORIES[name] = { label, icon, color };
-  if (!state.customCategories.some(c => c.name === name)) {
-    state.customCategories.push(catData);
-  }
-  
-  document.getElementById('category-modal').classList.add('hidden');
-  renderCategoryPills();
-  updateCategorySelectGrid();
+function setAuthMode(mode) {
+  state.authMode = mode;
+  const reg = mode === 'register';
+  $('#auth-submit').textContent = reg ? '회원가입' : '로그인';
+  $('#auth-toggle').textContent = reg ? '이미 계정이 있어요. 로그인' : '처음이신가요? 회원가입';
+  $('#auth-password').autocomplete = reg ? 'new-password' : 'current-password';
 }
 
-// Auth Actions (Firebase Auth Integration)
 async function handleAuthSubmit(e) {
   e.preventDefault();
-  if (!isConfigured) return;
-
-  const email = document.getElementById('auth-email').value.trim();
-  const password = document.getElementById('auth-password').value.trim();
-  const isRegister = state.authMode === 'register';
-
-  const loader = document.getElementById('loading-screen');
-  if (loader) {
-    loader.classList.remove('hidden');
-    loader.querySelector('.loading-text').textContent = isRegister ? '회원가입 처리 중...' : '로그인 확인 중...';
-  }
-
+  const email = $('#auth-email').value.trim();
+  const password = $('#auth-password').value;
   try {
-    if (isRegister) {
-      const confirmPassword = document.getElementById('auth-confirm-password').value.trim();
-      if (password !== confirmPassword) {
-        if (loader) loader.classList.add('hidden');
-        showToast('비밀번호가 일치하지 않습니다.', 'danger');
-        return;
-      }
-      if (password.length < 6) {
-        if (loader) loader.classList.add('hidden');
-        showToast('비밀번호는 최소 6자 이상이어야 합니다.', 'danger');
-        return;
-      }
-      const credential = await createUserWithEmailAndPassword(auth, email, password);
-      
-      // Save initial metadata for custom registration tracking
-      const userDocRef = doc(db, 'registered_users', credential.user.uid);
-      await setDoc(userDocRef, {
-        uid: credential.user.uid,
-        email: email,
-        joinedAt: Date.now(),
-        role: email === 'admin@dayflow.com' ? 'admin' : 'user',
-        status: 'active'
-      });
-
-      // Set welcome flag
-      sessionStorage.setItem('just_signed_up', 'true');
-      showToast('회원가입 완료! 자동 로그인 되었습니다.', 'success');
-    } else {
-      await signInWithEmailAndPassword(auth, email, password);
-      showToast('성공적으로 로그인 되었습니다.', 'success');
-    }
+    if (state.authMode === 'register') await createUserWithEmailAndPassword(auth, email, password);
+    else await signInWithEmailAndPassword(auth, email, password);
   } catch (err) {
-    if (loader) loader.classList.add('hidden');
-    let readableError = '인증 실패: ' + err.message;
-    if (err.code === 'auth/email-already-in-use') {
-      readableError = '이미 가입된 이메일 주소입니다.';
-    } else if (err.code === 'auth/weak-password') {
-      readableError = '비밀번호는 최소 6자 이상이어야 합니다.';
-    } else if (err.code === 'auth/invalid-email') {
-      readableError = '유효하지 않은 이메일 형식입니다.';
-    } else if (err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-      readableError = '이메일 또는 비밀번호가 올바르지 않습니다.';
-    }
-    showToast(readableError, 'danger');
+    toast(authErrorMessage(err.code), 'danger');
   }
 }
 
-async function handleLogout() {
-  if (!isConfigured) return;
-  const loader = document.getElementById('loading-screen');
-  if (loader) {
-    loader.classList.remove('hidden');
-    loader.querySelector('.loading-text').textContent = '로그아웃 중...';
-  }
-  try {
-    await signOut(auth);
-    showToast('성공적으로 로그아웃 되었습니다.');
-  } catch (err) {
-    if (loader) loader.classList.add('hidden');
-    showToast('로그아웃 실패: ' + err.message, 'danger');
-  }
+/* ---------- derived stats ---------- */
+function trainingHours(list) {
+  return list.reduce((sum, t) => sum + (Number(t.hours) || 0), 0);
+}
+const doneTrainings = () => state.data.trainings.filter((t) => t.status === 'done');
+const trainingDate = (t) => t.endDate || t.startDate || '';
+const sortByDateDesc = (list, key) => [...list].sort((a, b) => (key(b) || '').localeCompare(key(a) || ''));
+
+/* ---------- views ---------- */
+function render() {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  const views = { dashboard: renderDashboard, trainings: renderTrainings, career: renderCareer, settings: renderSettings };
+  $('#view').innerHTML = views[state.view]();
 }
 
-// --- Admin Dashboard Logic ---
-async function renderAdminUsers() {
-  if (!db || !state.user || state.user.role !== 'admin') return;
+function renderDashboard() {
+  const year = String(new Date().getFullYear());
+  const done = doneTrainings();
+  const thisYear = done.filter((t) => yearOf(trainingDate(t)) === year);
+  const active = state.data.trainings.filter((t) => t.status === 'ongoing' || t.status === 'planned');
 
-  const userListBody = document.getElementById('admin-user-list-body');
-  userListBody.innerHTML = '<tr><td colspan="5" style="text-align: center;">가입자 정보 불러오는 중...</td></tr>';
+  const byYear = {};
+  done.forEach((t) => {
+    const y = yearOf(trainingDate(t)) || '미정';
+    byYear[y] = (byYear[y] || 0) + (Number(t.hours) || 0);
+  });
+  const years = Object.keys(byYear).sort();
+  const maxH = Math.max(1, ...Object.values(byYear));
+  const chart = years.length
+    ? years.map((y) => `<div class="bar-row"><span class="bar-label">${esc(y)}</span><div class="bar-bg"><div class="bar" style="width:${(byYear[y] / maxH) * 100}%"></div></div><span class="bar-val">${fmtHours(byYear[y])}</span></div>`).join('')
+    : '<p class="empty">이수한 연수가 생기면 연도별 시간이 표시됩니다.</p>';
 
-  try {
-    const querySnapshot = await getDocs(collection(db, 'registered_users'));
-    userListBody.innerHTML = '';
-    
-    let count = 0;
-    querySnapshot.forEach((docSnap) => {
-      const u = docSnap.data();
-      count++;
+  const recent = sortByDateDesc(done, trainingDate).slice(0, 5);
+  const currentJob = state.data.careers.find((c) => c.kind === 'work' && c.current);
+  const careerRecent = sortByDateDesc(state.data.careers, (c) => c.startDate).slice(0, 4);
+  const goals = state.data.goals;
 
-      const dateStr = new Date(u.joinedAt).toLocaleString('ko-KR', {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit'
-      });
+  return `
+    <section class="stats">
+      <div class="card stat"><span class="muted">${year}년 이수 시간</span><strong>${fmtHours(trainingHours(thisYear))}</strong></div>
+      <div class="card stat"><span class="muted">${year}년 이수 연수</span><strong>${thisYear.length}건</strong></div>
+      <div class="card stat"><span class="muted">누적 이수 시간</span><strong>${fmtHours(trainingHours(done))}</strong></div>
+      <div class="card stat"><span class="muted">진행·예정</span><strong>${active.length}건</strong></div>
+    </section>
+    <section class="grid2">
+      <div class="card">
+        <h2>연도별 이수 시간</h2>${chart}
+      </div>
+      <div class="card">
+        <h2>현재 커리어</h2>
+        ${currentJob ? `<p class="big">${esc(currentJob.org)}</p><p class="muted">${esc(currentJob.role)} · ${esc(currentJob.startDate)} ~ 현재</p>` : '<p class="empty">현재 근무 중인 곳을 커리어 탭에서 등록해보세요.</p>'}
+        <h3>최근 이력</h3>
+        ${careerRecent.length ? `<ul class="list">${careerRecent.map((c) => `<li><span class="chip">${CAREER_KINDS[c.kind] || '기타'}</span> ${esc(c.org)} <span class="muted">${esc(c.role || '')}</span></li>`).join('')}</ul>` : '<p class="empty">아직 등록된 이력이 없어요.</p>'}
+      </div>
+      <div class="card">
+        <h2>진행 · 예정 연수</h2>
+        ${active.length ? `<ul class="list">${active.map((t) => `<li><span class="chip ${t.status}">${TRAINING_STATUS[t.status]}</span> ${esc(t.title)} <span class="muted">${esc(fmtPeriod(t.startDate, t.endDate))}</span></li>`).join('')}</ul>` : '<p class="empty">진행 중이거나 예정된 연수가 없어요.</p>'}
+        <h3>최근 이수</h3>
+        ${recent.length ? `<ul class="list">${recent.map((t) => `<li>${esc(t.title)} <span class="muted">${fmtHours(Number(t.hours) || 0)} · ${esc(trainingDate(t))}</span></li>`).join('')}</ul>` : '<p class="empty">이수한 연수가 아직 없어요.</p>'}
+      </div>
+      <div class="card">
+        <div class="row-between"><h2>커리어 목표</h2><button class="btn small" data-action="add-goal">+ 추가</button></div>
+        ${goals.length ? `<ul class="list goals">${sortByDateDesc(goals, (g) => g.due).reverse().map((g) => `<li class="${g.done ? 'done' : ''}"><label><input type="checkbox" data-action="toggle-goal" data-id="${g.id}" ${g.done ? 'checked' : ''}/> ${esc(g.text)}</label><span class="muted">${esc(g.due || '')}</span><button class="btn ghost small" data-action="edit-goal" data-id="${g.id}">수정</button></li>`).join('')}</ul>` : '<p class="empty">이루고 싶은 목표를 적어보세요.</p>'}
+      </div>
+    </section>`;
+}
 
-      const roleBadge = u.role === 'admin' 
-        ? '<span class="admin-badge role-admin">관리자</span>' 
-        : '<span class="admin-badge role-user">일반</span>';
+function filteredTrainings() {
+  const { q, year, status, category } = state.filter;
+  const needle = q.trim().toLowerCase();
+  return sortByDateDesc(state.data.trainings, trainingDate).filter((t) => {
+    if (year && yearOf(trainingDate(t)) !== year) return false;
+    if (status && t.status !== status) return false;
+    if (category && t.category !== category) return false;
+    if (!needle) return true;
+    return [t.title, t.org, t.summary, t.learned, (t.tags || []).join(' ')].some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+}
 
-      const statusBadge = u.status === 'blocked'
-        ? '<span class="admin-badge status-blocked">차단됨</span>'
-        : '<span class="admin-badge status-active">활성</span>';
+function renderTrainings() {
+  const years = [...new Set(state.data.trainings.map((t) => yearOf(trainingDate(t))).filter(Boolean))].sort().reverse();
+  const f = state.filter;
+  const list = filteredTrainings();
+  const opts = (arr, cur) => arr.map(([v, l]) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  return `
+    <div class="row-between">
+      <h2>연수 기록 <span class="muted">${list.length}건 · ${fmtHours(trainingHours(list))}</span></h2>
+      <button class="btn primary" data-action="add-training">+ 연수 추가</button>
+    </div>
+    <div class="filters">
+      <input type="search" id="f-q" placeholder="제목·기관·내용·태그 검색" value="${esc(f.q)}" />
+      <select id="f-year"><option value="">전체 연도</option>${opts(years.map((y) => [y, y + '년']), f.year)}</select>
+      <select id="f-status"><option value="">전체 상태</option>${opts(Object.entries(TRAINING_STATUS), f.status)}</select>
+      <select id="f-category"><option value="">전체 분류</option>${opts(TRAINING_CATEGORIES.map((c) => [c, c]), f.category)}</select>
+    </div>
+    <div class="cards">
+      ${list.length ? list.map(trainingCard).join('') : '<p class="empty">조건에 맞는 연수가 없어요.</p>'}
+    </div>`;
+}
 
-      const isSelf = u.uid === state.user.uid;
+function trainingCard(t) {
+  const stars = t.rating ? '★'.repeat(t.rating) + '☆'.repeat(5 - t.rating) : '';
+  return `
+    <article class="card training">
+      <div class="row-between">
+        <div><span class="chip ${t.status}">${TRAINING_STATUS[t.status] || ''}</span> <span class="chip">${esc(t.category || '')}</span></div>
+        <div><button class="btn ghost small" data-action="edit-training" data-id="${t.id}">수정</button><button class="btn ghost small danger" data-action="del-training" data-id="${t.id}">삭제</button></div>
+      </div>
+      <h3>${esc(t.title)}</h3>
+      <p class="muted">${esc(t.org || '')} · ${esc(fmtPeriod(t.startDate, t.endDate))} · ${fmtHours(Number(t.hours) || 0)} ${stars ? `· <span class="stars">${stars}</span>` : ''}</p>
+      ${t.cert ? `<p class="muted">이수번호: ${esc(t.cert)}</p>` : ''}
+      ${t.summary ? `<h4>연수 내용</h4><p class="pre">${esc(t.summary)}</p>` : ''}
+      ${t.learned ? `<h4>배운 점 · 적용할 점</h4><p class="pre">${esc(t.learned)}</p>` : ''}
+      <div class="tags">${(t.tags || []).map((g) => `<span class="tag">#${esc(g)}</span>`).join('')}${t.url ? ` <a href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">링크 ↗</a>` : ''}</div>
+    </article>`;
+}
 
-      // Action buttons
-      let actionButtons = '';
-      if (!isSelf) {
-        const toggleBlockLabel = u.status === 'blocked' ? '차단 해제' : '정지';
-        const toggleBlockClass = u.status === 'blocked' ? 'btn-unblock' : 'btn-block';
-        actionButtons = `
-          <button class="admin-btn ${toggleBlockClass}" data-uid="${u.uid}" data-action="toggle-block">${toggleBlockLabel}</button>
-          <button class="admin-btn btn-danger" data-uid="${u.uid}" data-action="clear-data">데이터 초기화</button>
-        `;
-      } else {
-        actionButtons = `<span style="font-size: 0.8rem; color: var(--text-muted);">본인 계정</span>`;
-      }
-
-      const row = document.createElement('tr');
-      row.innerHTML = `
-        <td style="font-weight: 600;">${escapeHtml(u.email)}</td>
-        <td>${dateStr}</td>
-        <td>${roleBadge}</td>
-        <td>${statusBadge}</td>
-        <td>
-          <div class="admin-action-group">
-            ${actionButtons}
+function renderCareer() {
+  const list = sortByDateDesc(state.data.careers, (c) => (c.current ? '9999' : c.startDate));
+  return `
+    <div class="row-between">
+      <h2>커리어 타임라인</h2>
+      <button class="btn primary" data-action="add-career">+ 이력 추가</button>
+    </div>
+    <div class="timeline">
+      ${list.length ? list.map((c) => `
+        <article class="card tl-item">
+          <div class="row-between">
+            <div><span class="chip">${CAREER_KINDS[c.kind] || '기타'}</span> <span class="muted">${esc(c.startDate || '')}${c.current ? ' ~ 현재' : c.endDate ? ' ~ ' + esc(c.endDate) : ''}</span></div>
+            <div><button class="btn ghost small" data-action="edit-career" data-id="${c.id}">수정</button><button class="btn ghost small danger" data-action="del-career" data-id="${c.id}">삭제</button></div>
           </div>
-        </td>
-      `;
-      userListBody.appendChild(row);
-    });
+          <h3>${esc(c.org)}</h3>
+          ${c.role ? `<p class="muted">${esc(c.role)}</p>` : ''}
+          ${c.description ? `<p class="pre">${esc(c.description)}</p>` : ''}
+        </article>`).join('') : '<p class="empty">근무·학력·자격·수상 이력을 추가해 나만의 커리어 타임라인을 만들어보세요.</p>'}
+    </div>`;
+}
 
-    document.getElementById('admin-total-users').textContent = count;
+function renderSettings() {
+  const t = state.data.trainings.length, c = state.data.careers.length, g = state.data.goals.length;
+  return `
+    <div class="card">
+      <h2>데이터 백업</h2>
+      <p class="muted">연수 ${t}건 · 커리어 ${c}건 · 목표 ${g}건이 저장되어 있습니다.</p>
+      <div class="actions">
+        <button class="btn" data-action="export-json">JSON 내보내기</button>
+        <button class="btn" data-action="export-csv">연수 CSV 내보내기</button>
+        <label class="btn">JSON 가져오기<input type="file" id="import-file" accept="application/json" hidden /></label>
+      </div>
+      <p class="muted small-text">가져오기는 같은 ID의 항목을 덮어쓰고, 없는 항목은 추가합니다(삭제는 하지 않습니다).</p>
+    </div>`;
+}
 
-    // Attach listeners dynamically
-    userListBody.querySelectorAll('.admin-btn').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        const uid = e.target.dataset.uid;
-        const action = e.target.dataset.action;
-        if (action === 'toggle-block') {
-          await toggleUserBlock(uid);
-        } else if (action === 'clear-data') {
-          await clearUserData(uid);
-        }
+/* ---------- modal forms ---------- */
+const field = (label, input, cls = '') => `<label class="${cls}">${label}${input}</label>`;
+const val = (v) => esc(v ?? '');
+const select = (name, options, cur) => `<select name="${name}">${options.map(([v, l]) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+
+const forms = {
+  trainings: {
+    title: (it) => (it ? '연수 수정' : '연수 추가'),
+    body: (it = {}) => `
+      ${field('연수명', `<input name="title" required value="${val(it.title)}" />`)}
+      <div class="two">
+        ${field('기관', `<input name="org" value="${val(it.org)}" />`)}
+        ${field('분류', select('category', TRAINING_CATEGORIES.map((c) => [c, c]), it.category))}
+      </div>
+      <div class="two">
+        ${field('시작일', `<input type="date" name="startDate" value="${val(it.startDate)}" />`)}
+        ${field('종료일', `<input type="date" name="endDate" value="${val(it.endDate)}" />`)}
+      </div>
+      <div class="two">
+        ${field('이수 시간', `<input type="number" name="hours" min="0" step="0.5" value="${val(it.hours)}" />`)}
+        ${field('상태', select('status', Object.entries(TRAINING_STATUS), it.status || 'done'))}
+      </div>
+      <div class="two">
+        ${field('이수번호', `<input name="cert" value="${val(it.cert)}" />`)}
+        ${field('만족도', select('rating', [['0', '선택 안 함'], ...[1, 2, 3, 4, 5].map((n) => [String(n), '★'.repeat(n)])], String(it.rating || 0)))}
+      </div>
+      ${field('연수 내용', `<textarea name="summary" rows="4">${val(it.summary)}</textarea>`)}
+      ${field('배운 점 · 적용할 점', `<textarea name="learned" rows="4">${val(it.learned)}</textarea>`)}
+      ${field('태그 (쉼표로 구분)', `<input name="tags" value="${val((it.tags || []).join(', '))}" />`)}
+      ${field('링크', `<input type="url" name="url" placeholder="https://" value="${val(it.url)}" />`)}`,
+    parse: (fd, it) => ({
+      ...it,
+      title: fd.title.trim(),
+      org: fd.org.trim(),
+      category: fd.category,
+      startDate: fd.startDate,
+      endDate: fd.endDate,
+      hours: Number(fd.hours) || 0,
+      status: fd.status,
+      cert: fd.cert.trim(),
+      rating: Number(fd.rating) || 0,
+      summary: fd.summary.trim(),
+      learned: fd.learned.trim(),
+      tags: fd.tags.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean),
+      url: fd.url.trim()
+    })
+  },
+  careers: {
+    title: (it) => (it ? '이력 수정' : '이력 추가'),
+    body: (it = {}) => `
+      ${field('유형', select('kind', Object.entries(CAREER_KINDS), it.kind || 'work'))}
+      ${field('기관 · 이름', `<input name="org" required value="${val(it.org)}" />`)}
+      ${field('직위 · 역할 · 전공', `<input name="role" value="${val(it.role)}" />`)}
+      <div class="two">
+        ${field('시작일', `<input type="date" name="startDate" value="${val(it.startDate)}" />`)}
+        ${field('종료일', `<input type="date" name="endDate" value="${val(it.endDate)}" />`)}
+      </div>
+      <label class="check"><input type="checkbox" name="current" ${it.current ? 'checked' : ''} /> 현재 진행 중</label>
+      ${field('설명 · 성과', `<textarea name="description" rows="4">${val(it.description)}</textarea>`)}`,
+    parse: (fd, it) => ({
+      ...it,
+      kind: fd.kind,
+      org: fd.org.trim(),
+      role: fd.role.trim(),
+      startDate: fd.startDate,
+      endDate: fd.current ? '' : fd.endDate,
+      current: !!fd.current,
+      description: fd.description.trim()
+    })
+  },
+  goals: {
+    title: (it) => (it ? '목표 수정' : '목표 추가'),
+    body: (it = {}) => `
+      ${field('목표', `<input name="text" required value="${val(it.text)}" />`)}
+      ${field('목표일', `<input type="date" name="due" value="${val(it.due)}" />`)}`,
+    parse: (fd, it) => ({ ...it, text: fd.text.trim(), due: fd.due, done: !!it.done })
+  }
+};
+
+let modalCtx = null;
+
+function openModal(name, id) {
+  const form = forms[name];
+  const item = id ? state.data[name].find((x) => x.id === id) : null;
+  modalCtx = { name, item };
+  $('#modal-title').textContent = form.title(item);
+  $('#modal-form').innerHTML = `${form.body(item || undefined)}
+    <div class="actions end"><button type="button" class="btn" id="modal-cancel">취소</button><button type="submit" class="btn primary">저장</button></div>`;
+  $('#modal').classList.remove('hidden');
+  $('#modal-form').querySelector('input,textarea')?.focus();
+}
+
+function closeModal() {
+  $('#modal').classList.add('hidden');
+  modalCtx = null;
+}
+
+async function handleModalSubmit(e) {
+  e.preventDefault();
+  if (!modalCtx) return;
+  const { name, item } = modalCtx;
+  const raw = new FormData(e.target);
+  const fd = {};
+  for (const [k, v] of raw.entries()) fd[k] = v;
+  if (name === 'careers') fd.current = raw.has('current');
+  if (name === 'trainings' && fd.startDate && fd.endDate && fd.endDate < fd.startDate) {
+    toast('종료일이 시작일보다 빠릅니다.', 'danger');
+    return;
+  }
+  const next = forms[name].parse(fd, item || { id: uid(), createdAt: Date.now() });
+  try {
+    await saveItem(name, next);
+    closeModal();
+    render();
+    toast('저장했습니다.', 'success');
+  } catch (err) {
+    console.error(err);
+    toast('저장에 실패했습니다. 네트워크와 Firestore 규칙을 확인하세요.', 'danger');
+  }
+}
+
+async function confirmDelete(name, id, label) {
+  if (!confirm(`'${label}' 항목을 삭제할까요?`)) return;
+  try {
+    await removeItem(name, id);
+    render();
+    toast('삭제했습니다.');
+  } catch (err) {
+    console.error(err);
+    toast('삭제에 실패했습니다.', 'danger');
+  }
+}
+
+/* ---------- backup ---------- */
+function download(filename, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportJson() {
+  const payload = { app: 'studylog', version: 1, exportedAt: new Date().toISOString(), ...state.data };
+  download(`studylog-${today()}.json`, JSON.stringify(payload, null, 2), 'application/json');
+}
+
+function exportCsv() {
+  const head = ['연수명', '기관', '분류', '시작일', '종료일', '시간', '상태', '이수번호', '태그', '연수 내용', '배운 점'];
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = sortByDateDesc(state.data.trainings, trainingDate).map((t) =>
+    [t.title, t.org, t.category, t.startDate, t.endDate, t.hours, TRAINING_STATUS[t.status], t.cert, (t.tags || []).join(' '), t.summary, t.learned].map(cell).join(',')
+  );
+  download(`studylog-trainings-${today()}.csv`, '﻿' + [head.map(cell).join(','), ...rows].join('\r\n'), 'text/csv');
+}
+
+async function importJson(file) {
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (parsed.app !== 'studylog') throw new Error('not studylog');
+    const ops = [];
+    COLLECTIONS.forEach((c) => (Array.isArray(parsed[c]) ? parsed[c] : []).forEach((item) => item && item.id && ops.push([c, item])));
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach(([c, item]) => {
+        const { id, ...rest } = item;
+        batch.set(doc(colRef(c), String(id)), rest);
       });
-    });
-
-  } catch (err) {
-    showToast('회원 목록 불러오기 실패: ' + err.message, 'danger');
-  }
-}
-
-async function toggleUserBlock(uid) {
-  if (!db || !state.user || state.user.role !== 'admin') return;
-  try {
-    const userDocRef = doc(db, 'registered_users', uid);
-    const snap = await getDoc(userDocRef);
-    if (!snap.exists()) return;
-
-    const currentStatus = snap.data().status || 'active';
-    const newStatus = currentStatus === 'blocked' ? 'active' : 'blocked';
-    
-    await setDoc(userDocRef, { status: newStatus }, { merge: true });
-    showToast(newStatus === 'blocked' ? '사용자를 정지(차단)했습니다.' : '사용자 차단을 해제했습니다.', 'success');
-    await renderAdminUsers();
-  } catch (err) {
-    showToast('상태 정지 실패: ' + err.message, 'danger');
-  }
-}
-
-async function clearUserData(uid) {
-  if (!confirm('이 사용자가 작성한 모든 일과와 카테고리 데이터를 완전히 삭제하시겠습니까? (회원 계정 자체는 정지되지 않습니다)')) return;
-  if (!db || !state.user || state.user.role !== 'admin') return;
-
-  try {
-    // 1. Delete tasks
-    const tasksSnapshot = await getDocs(collection(db, 'users', uid, 'tasks'));
-    const batch = writeBatch(db);
-    tasksSnapshot.forEach((docSnap) => {
-      batch.delete(docSnap.ref);
-    });
-
-    // 2. Delete custom categories
-    const catsSnapshot = await getDocs(collection(db, 'users', uid, 'categories'));
-    catsSnapshot.forEach((docSnap) => {
-      batch.delete(docSnap.ref);
-    });
-
-    await batch.commit();
-    showToast('사용자 데이터 초기화가 완료되었습니다.', 'success');
-  } catch (err) {
-    showToast('데이터 초기화 실패: ' + err.message, 'danger');
-  }
-}
-
-function updateCalculatedDurationHint() {
-  const mins = calculateDurationMinutes(document.getElementById('task-start-time').value, document.getElementById('task-end-time').value);
-  document.getElementById('duration-calculated-text').textContent = `예상 소요 시간: ${formatMinutesToText(mins)}`;
-}
-
-function updateCategoryChipSelection() {
-  document.querySelectorAll('.cat-option').forEach(opt => {
-    const radio = opt.querySelector('input[type="radio"]');
-    if (radio && radio.checked) {
-      opt.style.transform = 'translateY(-2px)';
-      opt.style.opacity = '1';
-    } else {
-      opt.style.transform = 'none';
-      opt.style.opacity = '0.6';
+      await batch.commit();
     }
-  });
+    await loadAll();
+    render();
+    toast(`${ops.length}건을 가져왔습니다.`, 'success');
+  } catch (err) {
+    console.error(err);
+    toast('가져오기에 실패했습니다. StudyLog에서 내보낸 JSON인지 확인하세요.', 'danger');
+  }
 }
 
-// --- Event Listeners Setup ---
-function setupEventListeners() {
-  // Navigation
-  document.getElementById('prev-date-btn').addEventListener('click', () => shiftDateByDays(-1));
-  document.getElementById('next-date-btn').addEventListener('click', () => shiftDateByDays(1));
-  document.getElementById('today-jump-btn').addEventListener('click', () => {
-    state.currentDate = getTodayDateString();
-    if (state.user) { fetchTasks().then(renderApp); } else { renderDateHeader(); }
-  });
-  document.getElementById('date-picker-input').addEventListener('change', (e) => {
-    if (e.target.value) {
-      state.currentDate = e.target.value;
-      if (state.user) { fetchTasks().then(renderApp); } else { renderDateHeader(); }
+/* ---------- events ---------- */
+function handleClick(e) {
+  const tab = e.target.closest('.tab');
+  if (tab) {
+    state.view = tab.dataset.view;
+    return render();
+  }
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const { action, id } = el.dataset;
+  const find = (name) => state.data[name].find((x) => x.id === id);
+  switch (action) {
+    case 'add-training': return openModal('trainings');
+    case 'edit-training': return openModal('trainings', id);
+    case 'del-training': return confirmDelete('trainings', id, find('trainings')?.title);
+    case 'add-career': return openModal('careers');
+    case 'edit-career': return openModal('careers', id);
+    case 'del-career': return confirmDelete('careers', id, find('careers')?.org);
+    case 'add-goal': return openModal('goals');
+    case 'edit-goal': return openModal('goals', id);
+    case 'export-json': return exportJson();
+    case 'export-csv': return exportCsv();
+  }
+}
+
+async function handleChange(e) {
+  const t = e.target;
+  if (t.dataset.action === 'toggle-goal') {
+    const goal = state.data.goals.find((g) => g.id === t.dataset.id);
+    try {
+      await saveItem('goals', { ...goal, done: t.checked });
+    } catch (err) {
+      console.error(err);
+      toast('저장에 실패했습니다.', 'danger');
     }
+    return render();
+  }
+  if (t.id === 'import-file' && t.files[0]) {
+    await importJson(t.files[0]);
+    t.value = '';
+    return;
+  }
+  const map = { 'f-year': 'year', 'f-status': 'status', 'f-category': 'category' };
+  if (map[t.id]) {
+    state.filter[map[t.id]] = t.value;
+    render();
+  }
+}
+
+function handleInput(e) {
+  if (e.target.id !== 'f-q') return;
+  state.filter.q = e.target.value;
+  const pos = e.target.selectionStart;
+  render();
+  const input = $('#f-q');
+  input.focus();
+  input.setSelectionRange(pos, pos);
+}
+
+function init() {
+  if (!isConfigured) return showOnly('#setup-warning');
+
+  $('#auth-form').addEventListener('submit', handleAuthSubmit);
+  $('#auth-toggle').addEventListener('click', () => setAuthMode(state.authMode === 'login' ? 'register' : 'login'));
+  $('#logout-btn').addEventListener('click', () => signOut(auth));
+  $('#modal-form').addEventListener('submit', handleModalSubmit);
+  $('#modal-close').addEventListener('click', closeModal);
+  $('#modal').addEventListener('click', (e) => {
+    if (e.target.id === 'modal' || e.target.id === 'modal-cancel') closeModal();
   });
+  document.addEventListener('keydown', (e) => e.key === 'Escape' && closeModal());
+  document.addEventListener('click', handleClick);
+  document.addEventListener('change', handleChange);
+  document.addEventListener('input', handleInput);
 
-  // Theme Toggle
-  document.getElementById('theme-toggle-btn').addEventListener('click', toggleTheme);
-
-  // Logout Actions
-  document.getElementById('logout-btn').addEventListener('click', handleLogout);
-
-  // Landing Page Mode Toggle via Tab Buttons (Login vs Register)
-  const tabLogin = document.getElementById('auth-tab-login');
-  const tabRegister = document.getElementById('auth-tab-register');
-  const authCardTitle = document.getElementById('auth-card-title');
-  const authCardSubtitle = document.getElementById('auth-card-subtitle');
-  const authSubmitBtn = document.getElementById('auth-submit-btn');
-
-  if (tabLogin && tabRegister) {
-    const authConfirmGroup = document.getElementById('auth-confirm-group');
-    const authConfirmInput = document.getElementById('auth-confirm-password');
-
-    tabLogin.addEventListener('click', (e) => {
-      e.preventDefault();
-      document.getElementById('auth-form').reset();
-      state.authMode = 'login';
-      
-      tabLogin.classList.add('active');
-      tabRegister.classList.remove('active');
-      
-      authCardTitle.textContent = '로그인';
-      authCardSubtitle.textContent = '나만의 스마트한 하루 일과 플래너';
-      authSubmitBtn.textContent = '로그인';
-      
-      authConfirmGroup.classList.add('hidden');
-      authConfirmInput.removeAttribute('required');
-    });
-
-    tabRegister.addEventListener('click', (e) => {
-      e.preventDefault();
-      document.getElementById('auth-form').reset();
-      state.authMode = 'register';
-      
-      tabRegister.classList.add('active');
-      tabLogin.classList.remove('active');
-      
-      authCardTitle.textContent = '회원가입';
-      authCardSubtitle.textContent = '간단한 정보 입력으로 플래너를 시작하세요';
-      authSubmitBtn.textContent = '회원가입';
-      
-      authConfirmGroup.classList.remove('hidden');
-      authConfirmInput.setAttribute('required', 'true');
-    });
-  }
-
-  document.getElementById('auth-form').addEventListener('submit', handleAuthSubmit);
-
-  // Category Modal
-  document.getElementById('category-form').addEventListener('submit', handleCategoryFormSubmit);
-
-  // Task Modal
-  document.getElementById('open-add-modal-btn').addEventListener('click', openAddTaskModal);
-  document.getElementById('task-form').addEventListener('submit', handleTaskFormSubmit);
-  document.getElementById('task-start-time').addEventListener('change', updateCalculatedDurationHint);
-  document.getElementById('task-end-time').addEventListener('change', updateCalculatedDurationHint);
-
-  // Admin View Switching Listener
-  const adminPanelBtn = document.getElementById('admin-panel-btn');
-  const adminBackBtn = document.getElementById('admin-back-btn');
-  const adminPanel = document.getElementById('admin-panel');
-  const appLayout = document.getElementById('app');
-
-  if (adminPanelBtn) {
-    adminPanelBtn.addEventListener('click', () => {
-      appLayout.classList.add('hidden');
-      adminPanel.classList.remove('hidden');
-      renderAdminUsers();
-    });
-  }
-
-  if (adminBackBtn) {
-    adminBackBtn.addEventListener('click', () => {
-      adminPanel.classList.add('hidden');
-      appLayout.classList.remove('hidden');
-      renderApp();
-    });
-  }
-
-  // Close modals
-  document.querySelectorAll('.modal-close, .secondary-btn').forEach(btn => {
-    if (btn.id === 'modal-cancel-btn' || btn.id === 'category-cancel-btn' || btn.classList.contains('modal-close')) {
-       btn.addEventListener('click', (e) => {
-         e.target.closest('.modal-overlay').classList.add('hidden');
-       });
+  onAuthStateChanged(auth, async (user) => {
+    state.user = user;
+    if (!user) return showOnly('#auth-page');
+    showOnly('#loading');
+    try {
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      toast('데이터를 불러오지 못했습니다. Firestore 규칙을 확인하세요.', 'danger');
     }
+    $('#user-email').textContent = user.email;
+    showOnly('#app');
+    render();
   });
-
-  // Modal Backdrop dismiss
-  document.querySelectorAll('.modal-overlay').forEach(overlay => {
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) overlay.classList.add('hidden');
-    });
-  });
-
-  // Search Input
-  const searchInput = document.getElementById('task-search-input');
-  const searchClear = document.getElementById('search-clear-btn');
-  searchInput.addEventListener('input', (e) => {
-    state.searchQuery = e.target.value.trim();
-    searchClear.classList.toggle('hidden', !state.searchQuery);
-    renderTaskList();
-    if (window.lucide) window.lucide.createIcons();
-  });
-  searchClear.addEventListener('click', () => {
-    searchInput.value = '';
-    state.searchQuery = '';
-    searchClear.classList.add('hidden');
-    renderTaskList();
-    if (window.lucide) window.lucide.createIcons();
-  });
-
-  document.getElementById('clear-all-tasks-btn').addEventListener('click', clearAllTasksForDate);
-  
-  document.getElementById('load-sample-btn').addEventListener('click', () => {
-    showToast('샘플 채우기는 이메일 로그인 모드에서 지원하지 않습니다.', 'info');
-  });
-
-  // Email Domain Select Pills Listener
-  const emailInput = document.getElementById('auth-email');
-  const domainWrapper = document.getElementById('email-domains-wrapper');
-  if (domainWrapper && emailInput) {
-    domainWrapper.addEventListener('click', (e) => {
-      const btn = e.target.closest('.domain-pill');
-      if (!btn) return;
-      e.preventDefault();
-      
-      const domain = btn.dataset.domain;
-      const currentVal = emailInput.value.trim();
-      const atIndex = currentVal.indexOf('@');
-      
-      if (atIndex === -1) {
-        emailInput.value = currentVal + '@' + domain;
-      } else {
-        emailInput.value = currentVal.substring(0, atIndex) + '@' + domain;
-      }
-      emailInput.focus();
-    });
-  }
-
-  // Welcome Banner Close Listener
-  const closeBannerBtn = document.getElementById('close-welcome-banner-btn');
-  if (closeBannerBtn) {
-    closeBannerBtn.addEventListener('click', () => {
-      const welcomeBanner = document.getElementById('signup-welcome-banner');
-      if (welcomeBanner) welcomeBanner.classList.add('hidden');
-    });
-  }
 }
 
-function showToast(message, type = 'info') {
-  const container = document.getElementById('toast-container');
-  const toast = document.createElement('div');
-  toast.className = `toast toast-${type}`;
-  const icons = { success: 'check-circle-2', danger: 'alert-circle', info: 'info' };
-  toast.innerHTML = `<i data-lucide="${icons[type] || 'info'}"></i><span>${escapeHtml(message)}</span>`;
-  container.appendChild(toast);
-  if (window.lucide) window.lucide.createIcons();
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateX(100%)';
-    setTimeout(() => toast.remove(), 300);
-  }, 2800);
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+init();

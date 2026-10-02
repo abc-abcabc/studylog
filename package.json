@@ -1,7 +1,8 @@
 {
-  "name": "daily-routine-planner",
+  "name": "studylog",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
+  "description": "연수 기록 & 커리어 관리 개인 웹앱",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,13 +13,6 @@
     "vite": "^5.4.2"
   },
   "dependencies": {
-    "bcrypt": "^6.0.0",
-    "concurrently": "^10.0.4",
-    "cors": "^2.8.6",
-    "express": "^5.2.1",
-    "firebase": "^12.17.1",
-    "jsonwebtoken": "^9.0.3",
-    "lucide": "^0.439.0",
-    "sqlite3": "^6.0.1"
+    "firebase": "^12.17.1"
   }
 }

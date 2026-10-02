@@ -3,520 +3,60 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DayFlow - 심플 하루 일과 플래너</title>
-  <meta name="description" content="카테고리별로 관리하는 심플하고 스마트한 하루 일과 작성 및 관리 웹 애플리케이션" />
-  <!-- Google Fonts: Inter & Noto Sans KR -->
+  <title>StudyLog - 연수 기록 & 커리어</title>
+  <meta name="description" content="내가 들은 연수와 커리어를 한곳에서 기록하고 관리하는 개인 웹앱" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+KR:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
-<body class="dark-theme">
-  <!-- Loading Screen to prevent flickering on auto-login -->
-  <div id="loading-screen" class="loading-screen">
-    <div class="spinner-pink"></div>
-    <p class="loading-text">dayflow 불러오는 중...</p>
+<body>
+  <div id="loading" class="loading">불러오는 중...</div>
+
+  <div id="setup-warning" class="auth-wrap hidden">
+    <div class="card auth-card">
+      <h1 class="logo">StudyLog</h1>
+      <p>Firebase 설정이 필요합니다. <code>.env.example</code>을 <code>.env</code>로 복사해 값을 채운 뒤 개발 서버를 다시 시작하세요. 자세한 방법은 README를 참고하세요.</p>
+    </div>
   </div>
 
-  <!-- Dedicated Auth/Landing Page (indischool Style) -->
-  <div id="auth-page" class="auth-page-wrapper hidden">
-    <div class="auth-brand-wrapper">
-      <h1 class="auth-brand-logo">DayFlow</h1>
-    </div>
-    
-    <div class="auth-card">
-      <div class="auth-tabs">
-        <button id="auth-tab-login" class="auth-tab active">로그인</button>
-        <button id="auth-tab-register" class="auth-tab">회원가입</button>
-      </div>
-      
-      <h2 id="auth-card-title" class="auth-card-title">로그인</h2>
-      <p id="auth-card-subtitle" class="auth-card-subtitle">나만의 스마트한 하루 일과 플래너</p>
-
-      <form id="auth-form" class="auth-body">
-        <div class="form-group">
-          <label for="auth-email">이메일</label>
-          <input type="email" id="auth-email" placeholder="이메일 주소 입력" required autocomplete="email" />
-          <div class="email-domains-wrapper" id="email-domains-wrapper">
-            <button type="button" class="domain-pill" data-domain="naver.com">naver.com</button>
-            <button type="button" class="domain-pill" data-domain="gmail.com">gmail.com</button>
-            <button type="button" class="domain-pill" data-domain="daum.net">daum.net</button>
-            <button type="button" class="domain-pill" data-domain="kakao.com">kakao.com</button>
-          </div>
-        </div>
-        <div class="form-group">
-          <label for="auth-password">비밀번호</label>
-          <input type="password" id="auth-password" placeholder="비밀번호 입력" required autocomplete="current-password" />
-        </div>
-        <div class="form-group hidden" id="auth-confirm-group">
-          <label for="auth-confirm-password">비밀번호 확인</label>
-          <input type="password" id="auth-confirm-password" placeholder="비밀번호 재입력" autocomplete="new-password" />
-        </div>
-        
-        <button type="submit" id="auth-submit-btn" class="primary-btn submit-btn">로그인</button>
+  <div id="auth-page" class="auth-wrap hidden">
+    <div class="card auth-card">
+      <h1 class="logo">StudyLog</h1>
+      <p class="muted">연수 기록 &amp; 커리어 관리</p>
+      <form id="auth-form">
+        <label>이메일<input type="email" id="auth-email" required autocomplete="email" /></label>
+        <label>비밀번호<input type="password" id="auth-password" required minlength="6" autocomplete="current-password" /></label>
+        <button type="submit" class="btn primary" id="auth-submit">로그인</button>
       </form>
+      <button type="button" class="link" id="auth-toggle">처음이신가요? 회원가입</button>
     </div>
   </div>
 
   <div id="app" class="hidden">
-    <!-- Header -->
-    <header class="main-header">
-      <div class="header-container">
-        <div class="brand">
-          <div class="brand-icon">
-            <i data-lucide="sparkles"></i>
-          </div>
-          <div class="brand-text">
-            <h1>DayFlow</h1>
-            <span class="brand-tag">하루 일과 플래너</span>
-          </div>
-        </div>
-
-        <!-- Date Navigation -->
-        <div class="date-navigator">
-          <button id="prev-date-btn" class="icon-btn" title="이전 날짜 (Alt+←)">
-            <i data-lucide="chevron-left"></i>
-          </button>
-          <div class="date-display-wrapper">
-            <input type="date" id="date-picker-input" />
-            <button id="date-display-btn" class="date-display-btn">
-              <i data-lucide="calendar" class="calendar-icon"></i>
-              <span id="current-date-text">2026년 8월 12일 (수)</span>
-              <span id="today-badge" class="today-badge">오늘</span>
-            </button>
-          </div>
-          <button id="next-date-btn" class="icon-btn" title="다음 날짜 (Alt+→)">
-            <i data-lucide="chevron-right"></i>
-          </button>
-        </div>
-
-        <!-- Header Actions -->
-        <div class="header-actions">
-          <button id="today-jump-btn" class="secondary-btn" title="오늘 날짜로 이동">오늘</button>
-          <button id="theme-toggle-btn" class="icon-btn" title="테마 변경">
-            <i data-lucide="moon" id="theme-icon"></i>
-          </button>
-          
-          <!-- Auth Section -->
-          <div id="auth-section" class="header-auth">
-            <button id="login-modal-btn" class="secondary-btn">로그인</button>
-          </div>
-          <div id="user-section" class="header-user hidden">
-            <span id="welcome-text" class="welcome-text"></span>
-            <button id="admin-panel-btn" class="secondary-btn hidden" style="border-color: #db2777; color: #db2777; font-weight: 600; display: inline-flex; align-items: center; gap: 0.35rem;"><i data-lucide="shield-alert"></i> 관리자 페이지</button>
-            <button id="logout-btn" class="icon-btn" title="로그아웃"><i data-lucide="log-out"></i></button>
-          </div>
-
-          <button id="open-add-modal-btn" class="primary-btn pulse-glow hidden">
-            <i data-lucide="plus"></i>
-            <span>일과 추가</span>
-          </button>
-        </div>
+    <header class="topbar">
+      <h1 class="logo">StudyLog</h1>
+      <nav class="tabs" id="tabs">
+        <button data-view="dashboard" class="tab active">대시보드</button>
+        <button data-view="trainings" class="tab">연수</button>
+        <button data-view="career" class="tab">커리어</button>
+        <button data-view="settings" class="tab">설정</button>
+      </nav>
+      <div class="user">
+        <span id="user-email" class="muted"></span>
+        <button id="logout-btn" class="btn ghost">로그아웃</button>
       </div>
     </header>
-
-    <!-- Main Container -->
-    <main class="main-content">
-      <!-- Welcome Banner for Successful Registration -->
-      <div id="signup-welcome-banner" class="signup-welcome-banner hidden">
-        <div class="banner-content">
-          <span class="banner-emoji">🎉</span>
-          <div class="banner-text">
-            <h3>회원가입을 축하드립니다!</h3>
-            <p>DayFlow와 함께 스마트한 하루 일과 관리를 시작해 보세요.</p>
-          </div>
-        </div>
-        <button id="close-welcome-banner-btn" class="banner-close-btn">&times;</button>
-      </div>
-      <!-- Dashboard Summary Card -->
-      <section class="dashboard-card">
-        <div class="dash-grid">
-          <!-- Progress Circle / Bar -->
-          <div class="dash-progress-box">
-            <div class="progress-ring-container">
-              <svg class="progress-ring" width="110" height="110">
-                <circle class="progress-ring-bg" stroke-width="8" cx="55" cy="55" r="46"/>
-                <circle id="progress-ring-circle" class="progress-ring-path" stroke-width="8" cx="55" cy="55" r="46"/>
-              </svg>
-              <div class="progress-ring-text">
-                <span id="progress-percent" class="percent-val">0%</span>
-                <span class="percent-label">달성률</span>
-              </div>
-            </div>
-            <div class="progress-details">
-              <h2 id="greeting-title">오늘의 일과를 완성해보세요! 🚀</h2>
-              <p id="progress-status-desc">6개 일과 중 4개 완료됨</p>
-              <div class="main-progress-bar-bg">
-                <div id="main-progress-bar-fill" class="main-progress-bar-fill" style="width: 0%;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Quick Stats Cards -->
-          <div class="dash-stats-grid">
-            <div class="stat-box">
-              <div class="stat-icon icon-total"><i data-lucide="list-checks"></i></div>
-              <div class="stat-info">
-                <span class="stat-value" id="stat-total-count">0</span>
-                <span class="stat-label">총 일과</span>
-              </div>
-            </div>
-
-            <div class="stat-box">
-              <div class="stat-icon icon-done"><i data-lucide="check-circle-2"></i></div>
-              <div class="stat-info">
-                <span class="stat-value" id="stat-done-count">0</span>
-                <span class="stat-label">완료됨</span>
-              </div>
-            </div>
-
-            <div class="stat-box">
-              <div class="stat-icon icon-pending"><i data-lucide="clock"></i></div>
-              <div class="stat-info">
-                <span class="stat-value" id="stat-pending-count">0</span>
-                <span class="stat-label">남은 일과</span>
-              </div>
-            </div>
-
-            <div class="stat-box">
-              <div class="stat-icon icon-time"><i data-lucide="timer"></i></div>
-              <div class="stat-info">
-                <span class="stat-value" id="stat-total-time">0시간</span>
-                <span class="stat-label">계획된 시간</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Category Time Distribution Bar -->
-        <div class="category-dist-container">
-          <div class="dist-header">
-            <span><i data-lucide="pie-chart"></i> 카테고리별 시간 배분</span>
-            <span id="dist-total-hours" class="dist-sub">0시간 0분</span>
-          </div>
-          <div id="category-dist-bar" class="category-dist-bar">
-            <!-- Dynamically populated -->
-          </div>
-        </div>
-      </section>
-
-      <!-- Category Filter Bar -->
-      <section class="filter-section">
-        <div class="filter-container">
-          <div class="category-pills-wrapper" id="category-pills">
-            <button class="cat-pill active" data-category="all">
-              <i data-lucide="layout-grid"></i> 전체 <span class="badge" id="cat-count-all">0</span>
-            </button>
-            <button class="cat-pill" data-category="work">
-              <i data-lucide="briefcase"></i> 업무 <span class="badge" id="cat-count-work">0</span>
-            </button>
-            <button class="cat-pill" data-category="exercise">
-              <i data-lucide="dumbbell"></i> 운동 <span class="badge" id="cat-count-exercise">0</span>
-            </button>
-            <button class="cat-pill" data-category="study">
-              <i data-lucide="book-open"></i> 공부 <span class="badge" id="cat-count-study">0</span>
-            </button>
-            <button class="cat-pill" data-category="rest">
-              <i data-lucide="coffee"></i> 휴식 <span class="badge" id="cat-count-rest">0</span>
-            </button>
-            <button class="cat-pill" data-category="chore">
-              <i data-lucide="home"></i> 집안일 <span class="badge" id="cat-count-chore">0</span>
-            </button>
-            <button class="cat-pill" data-category="other">
-              <i data-lucide="target"></i> 기타 <span class="badge" id="cat-count-other">0</span>
-            </button>
-            <button id="add-category-btn" class="cat-pill add-cat-btn hidden">
-              <i data-lucide="plus"></i> 카테고리 추가
-            </button>
-          </div>
-
-          <div class="filter-controls">
-            <div class="search-box">
-              <i data-lucide="search"></i>
-              <input type="text" id="task-search-input" placeholder="일과 검색..." />
-              <button id="search-clear-btn" class="search-clear hidden">&times;</button>
-            </div>
-            <div class="view-toggle">
-              <button id="view-timeline-btn" class="view-btn active" title="타임라인 뷰">
-                <i data-lucide="clock"></i>
-              </button>
-              <button id="view-grouped-btn" class="view-btn" title="카테고리 뷰">
-                <i data-lucide="folder"></i>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Routine Task List Section -->
-      <section class="task-list-section">
-        <div class="section-header">
-          <div class="section-title">
-            <h3 id="list-view-title"><i data-lucide="calendar-range"></i> 오늘 일과 목록</h3>
-            <span id="filtered-count-badge" class="count-badge">0개</span>
-          </div>
-
-          <div class="section-actions">
-            <button id="load-sample-btn" class="text-btn" title="기본 샘플일과 추가">
-              <i data-lucide="sparkles"></i> 샘플 일과 채우기
-            </button>
-            <button id="clear-all-tasks-btn" class="text-btn danger-text" title="모두 삭제">
-              <i data-lucide="trash-2"></i> 비우기
-            </button>
-          </div>
-        </div>
-
-        <!-- Task List Container -->
-        <div id="task-list-container" class="task-list-container">
-          <!-- Dynamic Task Cards or Empty State rendered here -->
-        </div>
-      </section>
-    </main>
-
-    <!-- Modal Form (Add & Edit Routine) -->
-    <div id="task-modal" class="modal-overlay hidden">
-      <div class="modal-card">
-        <div class="modal-header">
-          <div class="modal-title">
-            <i data-lucide="plus-circle" id="modal-icon"></i>
-            <h2 id="modal-heading">새 일과 추가하기</h2>
-          </div>
-          <button id="modal-close-btn" class="icon-btn modal-close">&times;</button>
-        </div>
-
-        <form id="task-form" class="modal-body">
-          <input type="hidden" id="task-id-input" />
-
-          <!-- Task Title -->
-          <div class="form-group">
-            <label for="task-title-input">일과 제목 <span class="required">*</span></label>
-            <input 
-              type="text" 
-              id="task-title-input" 
-              placeholder="예: 프로젝트 기획서 작성 / 헬스장 런닝머신 30분" 
-              required 
-              maxlength="60"
-              autocomplete="off"
-            />
-          </div>
-
-          <!-- Category Selector -->
-          <div class="form-group">
-            <label>카테고리 <span class="required">*</span></label>
-            <div class="category-select-grid" id="category-select-grid">
-              <label class="cat-option selected" data-cat="work">
-                <input type="radio" name="category" value="work" checked />
-                <div class="cat-chip chip-work">
-                  <i data-lucide="briefcase"></i> 업무
-                </div>
-              </label>
-              <label class="cat-option" data-cat="exercise">
-                <input type="radio" name="category" value="exercise" />
-                <div class="cat-chip chip-exercise">
-                  <i data-lucide="dumbbell"></i> 운동
-                </div>
-              </label>
-              <label class="cat-option" data-cat="study">
-                <input type="radio" name="category" value="study" />
-                <div class="cat-chip chip-study">
-                  <i data-lucide="book-open"></i> 공부
-                </div>
-              </label>
-              <label class="cat-option" data-cat="rest">
-                <input type="radio" name="category" value="rest" />
-                <div class="cat-chip chip-rest">
-                  <i data-lucide="coffee"></i> 휴식
-                </div>
-              </label>
-              <label class="cat-option" data-cat="chore">
-                <input type="radio" name="category" value="chore" />
-                <div class="cat-chip chip-chore">
-                  <i data-lucide="home"></i> 집안일
-                </div>
-              </label>
-              <label class="cat-option" data-cat="other">
-                <input type="radio" name="category" value="other" />
-                <div class="cat-chip chip-other">
-                  <i data-lucide="target"></i> 기타
-                </div>
-              </label>
-            </div>
-          </div>
-
-          <!-- Time Selector (Start & End Time) -->
-          <div class="form-row">
-            <div class="form-group">
-              <label for="task-start-time">시작 시간</label>
-              <input type="time" id="task-start-time" value="09:00" />
-            </div>
-
-            <div class="form-group">
-              <label for="task-end-time">종료 시간</label>
-              <input type="time" id="task-end-time" value="10:00" />
-            </div>
-          </div>
-
-          <div class="duration-hint">
-            <i data-lucide="timer"></i> <span id="duration-calculated-text">예상 소요 시간: 1시간</span>
-          </div>
-
-          <!-- Priority & Quick Options -->
-          <div class="form-row">
-            <div class="form-group">
-              <label for="task-priority-select">중요도</label>
-              <select id="task-priority-select">
-                <option value="normal">보통 🟡</option>
-                <option value="high">중요 🔴</option>
-                <option value="low">여유 🟢</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Note / Description -->
-          <div class="form-group">
-            <label for="task-memo-input">상세 메모 (선택)</label>
-            <textarea 
-              id="task-memo-input" 
-              rows="2" 
-              placeholder="준비물, 장소, 세부 다짐 등을 기록해보세요..."
-              maxlength="200"
-            ></textarea>
-          </div>
-
-          <div class="modal-footer">
-            <button type="button" id="modal-cancel-btn" class="secondary-btn">취소</button>
-            <button type="submit" id="modal-submit-btn" class="primary-btn">
-              <i data-lucide="check"></i> <span id="submit-btn-text">저장하기</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-
-
-    <!-- Add Custom Category Modal -->
-    <div id="category-modal" class="modal-overlay hidden">
-      <div class="modal-card" style="max-width: 400px;">
-        <div class="modal-header">
-          <div class="modal-title">
-            <i data-lucide="folder-plus"></i>
-            <h2>새 카테고리 추가</h2>
-          </div>
-          <button id="category-modal-close-btn" class="icon-btn modal-close">&times;</button>
-        </div>
-        <form id="category-form" class="modal-body">
-          <div class="form-group">
-            <label for="cat-name-input">카테고리 이름 <span class="required">*</span></label>
-            <input type="text" id="cat-name-input" placeholder="예: 자기계발, 대외활동" required maxlength="20" />
-          </div>
-          <div class="form-group">
-            <label>색상 선택</label>
-            <div class="color-picker-grid" id="cat-color-grid">
-              <label class="color-option"><input type="radio" name="cat_color" value="#ef4444" checked><span class="color-swatch" style="background: #ef4444;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#f97316"><span class="color-swatch" style="background: #f97316;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#eab308"><span class="color-swatch" style="background: #eab308;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#22c55e"><span class="color-swatch" style="background: #22c55e;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#06b6d4"><span class="color-swatch" style="background: #06b6d4;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#3b82f6"><span class="color-swatch" style="background: #3b82f6;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#8b5cf6"><span class="color-swatch" style="background: #8b5cf6;"></span></label>
-              <label class="color-option"><input type="radio" name="cat_color" value="#ec4899"><span class="color-swatch" style="background: #ec4899;"></span></label>
-            </div>
-          </div>
-          <div class="form-group">
-            <label>아이콘 선택</label>
-            <div class="icon-picker-grid" id="cat-icon-grid">
-              <label class="icon-option"><input type="radio" name="cat_icon" value="star" checked><i data-lucide="star"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="heart"><i data-lucide="heart"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="music"><i data-lucide="music"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="camera"><i data-lucide="camera"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="code"><i data-lucide="code"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="shopping-bag"><i data-lucide="shopping-bag"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="pen-tool"><i data-lucide="pen-tool"></i></label>
-              <label class="icon-option"><input type="radio" name="cat_icon" value="users"><i data-lucide="users"></i></label>
-            </div>
-          </div>
-          <div class="modal-footer">
-            <button type="button" id="category-cancel-btn" class="secondary-btn">취소</button>
-            <button type="submit" class="primary-btn">추가하기</button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <!-- Toast Notification -->
-    <div id="toast-container" class="toast-container"></div>
+    <main id="view" class="view"></main>
   </div>
 
-  <!-- Admin Panel Layout -->
-  <div id="admin-panel" class="hidden">
-    <header class="main-header">
-      <div class="header-container">
-        <div class="brand">
-          <div class="brand-icon" style="background: linear-gradient(135deg, #db2777, #f43f5e);">
-            <i data-lucide="shield"></i>
-          </div>
-          <div class="brand-text">
-            <h1>DayFlow Admin</h1>
-            <span class="brand-tag">가입 사용자 관리 패널</span>
-          </div>
-        </div>
-        <div class="header-actions">
-          <button id="admin-back-btn" class="primary-btn" style="background: #db2777;">
-            <i data-lucide="arrow-left"></i> 대시보드로 돌아가기
-          </button>
-        </div>
-      </div>
-    </header>
-
-    <main class="main-content">
-      <!-- Admin Stats Card -->
-      <section class="dashboard-card" style="margin-bottom: 1.5rem;">
-        <div class="dash-grid" style="grid-template-columns: 1fr;">
-          <div class="dash-progress-box" style="border-color: rgba(219, 39, 119, 0.2);">
-            <div class="progress-details">
-              <h2 style="font-size: 1.35rem; font-weight: 700; color: #db2777;">DayFlow 전체 관리</h2>
-              <p style="margin-bottom: 0;">가입된 모든 사용자 목록 및 상태 관리를 진행합니다.</p>
-            </div>
-            <div class="stat-box" style="background: rgba(219, 39, 119, 0.1); border-color: rgba(219, 39, 119, 0.2); min-width: 180px;">
-              <div class="stat-icon" style="background: rgba(219, 39, 119, 0.15); color: #db2777;"><i data-lucide="users"></i></div>
-              <div class="stat-info">
-                <span class="stat-value" id="admin-total-users">0</span>
-                <span class="stat-label">총 가입자 수</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Users List Card -->
-      <section class="task-list-section">
-        <div class="section-header">
-          <div class="section-title">
-            <h3><i data-lucide="users"></i> 가입 사용자 목록</h3>
-          </div>
-        </div>
-        <div class="admin-table-wrapper">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>이메일 주소</th>
-                <th>가입 일시</th>
-                <th>역할</th>
-                <th>상태</th>
-                <th>관리 동작</th>
-              </tr>
-            </thead>
-            <tbody id="admin-user-list-body">
-              <!-- Dynamically populated -->
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </main>
+  <div id="modal" class="modal hidden">
+    <div class="modal-box card">
+      <div class="modal-head"><h2 id="modal-title"></h2><button id="modal-close" class="btn ghost" aria-label="닫기">✕</button></div>
+      <form id="modal-form"></form>
+    </div>
   </div>
+  <div id="toast" class="toast"></div>
 
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="/main.js"></script>
 </body>
 </html>
